@@ -3,7 +3,7 @@
 
 ![Ekran z inną okładką](docs/ekran-2.png)
 
-*Obrazy to podgląd układu z przykładowymi okładkami, nie zdjęcia z dekodera.*
+*Zrzuty ekranu z dekodera.*
 
 ## Instalacja
 
