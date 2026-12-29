@@ -17,7 +17,7 @@ Albo ręcznie: pobierz `.ipk` z zakładki Releases, wgraj do `/tmp` i wpisz:
 
 ```sh
 opkg update
-opkg install /tmp/enigma2-plugin-extensions-aire2_all.ipk
+opkg install /tmp/enigma2-plugin-extensions-aire2.ipk
 ```
 
 `opkg` sam doinstaluje `avahi-daemon`, `avahi-utils` i `libasound2` z feedu Twojego systemu. Potem zrestartuj GUI.

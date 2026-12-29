@@ -36,7 +36,7 @@ chmod 755 "$T/control/preinst" "$T/control/postinst"
 tar -C "$T/data" --owner=0 --group=0 -czf "$T/data.tar.gz" .
 tar -C "$T/control" --owner=0 --group=0 -czf "$T/control.tar.gz" .
 echo 2.0 > "$T/debian-binary"
-OUT=$ROOT/dist/enigma2-plugin-extensions-aire2_all.ipk
+OUT=$ROOT/dist/enigma2-plugin-extensions-aire2.ipk
 rm -f "$OUT"
 (cd "$T" && ar rc "$OUT" debian-binary control.tar.gz data.tar.gz)
 rm -rf "$T"
