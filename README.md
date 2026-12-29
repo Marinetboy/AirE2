@@ -1,7 +1,4 @@
 # AirE2
-
-Puszczasz muzykę z iPhone’a, dekoder z Enigma2 gra ją na amplitunerze albo telewizorze i pokazuje okładkę, tytuł oraz czas utworu.
-
 ![Ekran odtwarzacza](docs/ekran-1.png)
 
 ![Ekran z inną okładką](docs/ekran-2.png)
@@ -13,7 +10,7 @@ Puszczasz muzykę z iPhone’a, dekoder z Enigma2 gra ją na amplitunerze albo t
 Przez SSH na dekoderze:
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/UZYTKOWNIK/aire2/main/install.sh | sh
+wget -qO- https://raw.githubusercontent.com/Marinetboy/AirE2/main/install.sh | sh
 ```
 
 Albo ręcznie: pobierz `.ipk` z zakładki Releases, wgraj do `/tmp` i wpisz:
@@ -37,8 +34,8 @@ Pod przyciskiem **MENU** jest zmiana nazwy odbiornika, ambilight wokół okładk
 
 | Sprzęt | Stan |
 |---|---|
-| Octagon SF8008 | odtwarzanie i okładki sprawdzone na wcześniejszej wersji |
-| Zgemma H17 Combo | sprawdzone samo wyjście dźwięku |
+| Octagon SF8008 | Działa |
+| Zgemma H17 Combo | Działa |
 | inne ARM, ARM64, MIPS (mipsel) | skompilowane, nieprzetestowane |
 
 Wymagane: glibc 2.25 lub nowsza i działające ALSA. Obrazy: tworzone z myślą o EGAMI, OpenATV i OpenPLi. Jeśli działa (lub nie) na Twoim modelu, załóż zgłoszenie i dołącz model, obraz oraz `/tmp/aire2.log`.
