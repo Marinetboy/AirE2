@@ -1,0 +1,8 @@
+<keymap>
+	<map context="AirE2Actions">
+		<key id="KEY_EXIT" mapto="close" flags="m" />
+		<key id="KEY_BACK" mapto="close" flags="m" />
+		<key id="KEY_PREVIOUS" mapto="close" flags="m" />
+		<key id="KEY_ESC" mapto="close" flags="m" />
+	</map>
+</keymap>
