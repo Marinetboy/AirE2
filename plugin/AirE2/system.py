@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Rzeczy zależne od dekodera: architektura, pakiety, karta dźwiękowa."""
+"""Rzeczy zależne od dekodera: architektura, pakiety, karta dźwiękowa, procesy."""
 import os
+import shutil
 import signal
+import stat
 import struct
+import time
 
 DIR = os.path.dirname(os.path.abspath(__file__))
-PIDFILE = '/tmp/aire2.pid'
+RUN = '/tmp/aire2'
+PIDFILE = RUN + '/pid'
 MACHINES = {40: 'arm', 183: 'aarch64', 8: 'mipsel'}
 
 
@@ -20,6 +24,32 @@ def arch():
 
 def bindir():
     return os.path.join(DIR, 'bin', arch() or 'unsupported')
+
+
+def make_executable():
+    # kopia z zipa albo z aplikacji GitHub gubi prawo uruchamiania
+    for name in ('shairport-sync', 'render'):
+        path = os.path.join(bindir(), name)
+        if not os.access(path, os.X_OK):
+            os.chmod(path, 0o755)
+
+
+def prepare_run_dir():
+    """Katalog dostępny tylko dla nas, żeby nikt nie podstawił w /tmp swoich plików."""
+    try:
+        st = os.lstat(RUN)
+    except OSError:
+        st = None
+    if st is not None:
+        if not stat.S_ISDIR(st.st_mode):
+            os.remove(RUN)
+            st = None
+        elif st.st_uid != os.geteuid():
+            shutil.rmtree(RUN)
+            st = None
+    if st is None:
+        os.mkdir(RUN, 0o700)
+    os.chmod(RUN, 0o700)
 
 
 def missing_packages():
@@ -46,13 +76,38 @@ def audio_cards():
     return cards + ['default']
 
 
+def _is_receiver(pid):
+    try:
+        with open('/proc/%d/cmdline' % pid, 'rb') as f:
+            return f.read().split(b'\0')[0].endswith(b'/AirE2/bin/%s/shairport-sync' % (arch() or '').encode('ascii'))
+    except (IOError, OSError):
+        return False
+
+
+def signal_group(pid, sig):
+    # odbiornik ma własną grupę procesów, a w niej także avahi-publish-service
+    try:
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, sig)
+        else:
+            os.kill(pid, sig)
+    except OSError:
+        pass
+
+
 def stop_stale_receiver():
-    """Ubija odbiornik, który został po awarii interfejsu."""
+    """Ubija odbiornik, który został po awarii interfejsu, i czeka, aż zwolni port."""
     try:
         with open(PIDFILE) as f:
             pid = int(f.read())
-        with open('/proc/%d/cmdline' % pid, 'rb') as f:
-            if b'shairport' in f.read():
-                os.kill(pid, signal.SIGTERM)
     except (IOError, OSError, ValueError):
-        pass
+        return
+    if not _is_receiver(pid):
+        return
+    signal_group(pid, signal.SIGTERM)
+    for _ in range(30):
+        if not _is_receiver(pid):
+            return
+        time.sleep(0.1)
+    signal_group(pid, signal.SIGKILL)
+    time.sleep(0.2)

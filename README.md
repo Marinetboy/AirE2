@@ -10,8 +10,11 @@
 Przez SSH na dekoderze:
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/Marinetboy/AirE2/main/install.sh | sh
+wget -O /tmp/install.sh https://raw.githubusercontent.com/Marinetboy/AirE2/main/install.sh
+sh /tmp/install.sh
 ```
+
+Skrypt pobiera paczkę z najnowszego wydania i instaluje ją tylko wtedy, gdy zgadza się suma SHA-256 podana przez GitHub.
 
 Albo ręcznie: pobierz `.ipk` z zakładki Releases, wgraj do `/tmp` i wpisz:
 
@@ -28,7 +31,11 @@ opkg install /tmp/enigma2-plugin-extensions-aire2.ipk
 2. Na iPhonie otwórz Centrum sterowania, dotknij ikony AirPlay i wybierz **Dekoder**.
 3. **EXIT** lub **RETURN** kończy i wraca do kanału.
 
-Pod przyciskiem **MENU** jest zmiana nazwy odbiornika, ambilight wokół okładki i wybór wyjścia dźwięku.
+Pod przyciskiem **MENU** jest zmiana nazwy odbiornika, ambilight wokół okładki, wybór wyjścia dźwięku, hasło i aktualizacje. Bez hasła puścić muzykę może każdy w Twojej sieci.
+
+## Aktualizacje
+
+Po otwarciu AirE2 sprawdza na GitHubie, czy jest nowsze wydanie, i pyta, czy je zainstalować. Potem trzeba zrestartować GUI. Gdy odpowiesz „nie”, o tę samą wersję już nie zapyta, ale możesz wybrać **MENU > Sprawdź aktualizację**. Sprawdzanie przy starcie da się wyłączyć w menu.
 
 ## Zgodność
 
@@ -38,7 +45,7 @@ Pod przyciskiem **MENU** jest zmiana nazwy odbiornika, ambilight wokół okładk
 | Zgemma H17 Combo | Działa |
 | inne ARM, ARM64, MIPS (mipsel) | skompilowane, nieprzetestowane |
 
-Wymagane: glibc 2.25 lub nowsza i działające ALSA. Obrazy: tworzone z myślą o EGAMI, OpenATV i OpenPLi. Jeśli działa (lub nie) na Twoim modelu, załóż zgłoszenie i dołącz model, obraz oraz `/tmp/aire2.log`.
+Wymagane: glibc 2.25 lub nowsza i działające ALSA. Obrazy: tworzone z myślą o EGAMI, OpenATV i OpenPLi. Jeśli działa (lub nie) na Twoim modelu, załóż zgłoszenie i dołącz model, obraz oraz `/tmp/aire2/aire2.log`.
 
 ## Czego nie robi
 
@@ -47,19 +54,32 @@ To odbiornik dźwięku w klasycznym AirPlay. Nie ma klonowania ekranu, wideo ani
 ## Gdy coś nie działa
 
 - **Dekodera nie widać na iPhonie:** telefon i dekoder muszą być w tej samej sieci. Sprawdź `/etc/init.d/avahi-daemon start`.
+- **iPhone pyta o hasło:** to hasło z MENU wtyczki. Puste pole je wyłącza.
+- **Błąd certyfikatu przy aktualizacji:** sprawdź datę na dekoderze i wpisz `opkg install ca-certificates`.
 - **Cisza:** wybierz inne wyjście w MENU.
-- **Cokolwiek innego:** `cat /tmp/aire2.log`.
+- **Cokolwiek innego:** `cat /tmp/aire2/aire2.log`.
 
 ## Budowanie
 
 ```sh
 pip install ziglang
-build/build.sh arm        # aarch64, mipsel
-build/ipk.sh 1.0.0
+sh build/build.sh arm        # aarch64, mipsel
+python3 tests/test_aire2.py
+sh build/ipk.sh
 ```
+
+Potrzebne są też `autoconf automake libtool autopoint flex bison pkg-config git`.
+
+### Nowe wydanie
+
+1. Zmień numer w `plugin/AirE2/version.py`.
+2. Uruchom `sh build/ipk.sh`.
+3. Utwórz na GitHubie wydanie z tagiem takim jak numer (np. `v1.1.0`) i dołącz plik `dist/enigma2-plugin-extensions-aire2.ipk` bez zmiany nazwy.
+
+Wtyczka pomija szkice i wydania oznaczone jako pre-release.
 
 ## Licencje
 
-Kod wtyczki: MIT. W paczce są też [Shairport Sync](https://github.com/mikebrady/shairport-sync), [OpenSSL](https://github.com/openssl/openssl), [popt](https://github.com/rpm-software-management/popt), [libconfig](https://github.com/hyperrealm/libconfig) (LGPL), font [Inter](https://github.com/rsms/inter) (OFL) i [stb](https://github.com/nothings/stb). Teksty licencji leżą w `plugin/AirE2`, a wersje źródeł w `build/build.sh`.
+Kod wtyczki: MIT. W paczce są też [Shairport Sync](https://github.com/mikebrady/shairport-sync), [OpenSSL](https://github.com/openssl/openssl), [FFmpeg](https://github.com/FFmpeg/FFmpeg) (LGPL), [popt](https://github.com/rpm-software-management/popt), [libconfig](https://github.com/hyperrealm/libconfig) (LGPL), font [Inter](https://github.com/rsms/inter) (OFL) i [stb](https://github.com/nothings/stb). Teksty licencji leżą w `plugin/AirE2`, a wersje źródeł w `build/build.sh`.
 
 Projekt nie jest związany z Apple. AirPlay i iPhone to znaki towarowe Apple Inc.

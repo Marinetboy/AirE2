@@ -2,6 +2,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <sys/resource.h>
+/* okladka przychodzi z sieci: tylko JPEG i PNG, z limitem wymiarow, pamieci i czasu */
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
+#define STBI_MAX_DIMENSIONS 4096
+#define MAX_PIXELS (9 * 1000 * 1000)
+#define MAX_MEMORY (256UL << 20)
+#define MAX_SECONDS 12
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -39,6 +47,9 @@ int main(int argc, char **argv) {
     if (argc != 8) return 2;
     int CW = atoi(argv[3]), CH = atoi(argv[4]), S = atoi(argv[5]), top = atoi(argv[6]), ambi = atoi(argv[7]), ch;
     if (CW < 16 || CW > 3000 || CH < 16 || CH > 2000 || S < CELLS || S > CW || top < 0 || top + S > CH) return 2;
+    struct rlimit mem = {MAX_MEMORY, MAX_MEMORY}, cpu = {MAX_SECONDS, MAX_SECONDS};
+    setrlimit(RLIMIT_AS, &mem); setrlimit(RLIMIT_CPU, &cpu);
+    if (!stbi_info(argv[1], &W, &H, &ch) || W < 1 || H < 1 || (long long)W * H > MAX_PIXELS) return 1;
     img = stbi_load(argv[1], &W, &H, &ch, 3);
     if (!img) return 1;
     side = W < H ? W : H; ox = (W - side) / 2; oy = (H - side) / 2;
@@ -46,6 +57,7 @@ int main(int argc, char **argv) {
     float cell = (float)S / CELLS, mean[3] = {0};
     int gw = CW / cell + 3, gh = CH / cell + 3;
     float *a = calloc(gw * gh * 4, sizeof(float)), *b = calloc(gw * gh * 4, sizeof(float));
+    if (!a || !b) return 1;
     for (int y = 0; y < gh; y++)
         for (int x = 0; x < gw; x++) {
             float px = (x + 0.5f) * cell - L, py = (y + 0.5f) * cell - top, c[3];
@@ -65,6 +77,7 @@ int main(int argc, char **argv) {
     blur(a, b, gw, gh, 1, 0, 4.5f);
     blur(b, a, gw, gh, 0, 1, 4.5f);
     unsigned char *out = malloc((size_t)CW * CH * 3);
+    if (!out) return 1;
     float R = S * 0.03f, step = (float)side / S, fade = S * 0.2f;
     unsigned seed = 1;
     for (int y = 0; y < CH; y++)
