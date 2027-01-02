@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
+import fcntl
 import os
 import subprocess
 import time
-import traceback
 
 from enigma import eTimer, ePicLoad, ePoint, getDesktop, addFont
 from Screens.Screen import Screen
@@ -14,9 +14,11 @@ from Screens.VirtualKeyBoard import VirtualKeyBoard
 from Components.ActionMap import ActionMap
 from Components.Label import Label
 from Components.Pixmap import Pixmap
+from Tools.LoadPixmap import LoadPixmap
 from keymapparser import readKeymap
 
-from . import settings, system, update
+from . import log, remote, restart, settings, system, update
+from .live import Progress
 from .meta import MAX_COVER, parse
 from .version import VERSION
 
@@ -24,12 +26,16 @@ DIR = system.DIR
 PIPE = system.RUN + '/pipe'
 COVER = system.RUN + '/cover'
 OUT = system.RUN + '/cover.png'
-LOG = system.RUN + '/aire2.log'
+LOG = log.PATH
 RECEIVER_CONF = system.RUN + '/receiver.conf'
 BG = '#06070c'
-MAX_LOG = 256 * 1024
 MAX_READ = 2 * 1024 * 1024  # najwyżej tyle metadanych w jednym kroku
 RENDER_TIMEOUT = 15
+DECODE_TIMEOUT = 5
+COVER_TRIES = 5
+SLIDE_MS = 40               # 25 ruchów suwaka na sekundę
+PHASES = 8                  # kropka ma obrazki przesunięte o 1/8 piksela
+RESTORE_LIMIT = 30 * 60     # po takiej przerwie nie przywracamy poprzedniego utworu
 MAX_RESTARTS = 3
 
 # EXIT i RETURN zamykają wtyczkę
@@ -48,11 +54,16 @@ def s(v):
     return min(sx(v), sy(v))
 
 def dot_size():
-    # gotowe obrazki kropki są w trzech rozmiarach
-    return max([d for d in (20, 30, 40) if d <= s(20)] or [20])
+    return max([d for d in (20, 30, 40, 60) if d <= s(20)] or [20])
 
 def clock(sec):
     return '%d:%02d' % divmod(int(max(sec, 0)), 60)
+
+def picture_kind(data):
+    for start, name in ((b'\xff\xd8', 'JPEG'), (b'\x89PNG', 'PNG'), (b'GIF8', 'GIF'), (b'RIFF', 'WebP')):
+        if data.startswith(start):
+            return name
+    return 'HEIC' if data[4:8] == b'ftyp' else 'nieznany format %r' % data[:8]
 
 def show(text, limit=200):
     # unicode -> str (Python 2 i 3), długie napisy z wielokropkiem
@@ -74,8 +85,11 @@ def skin():
         + text('title', 60, 494, 1160, 54, 'APBold', 38)
         + text('artist', 60, 550, 1160, 40, 'APText', 25, '#c4c7d4')
         + '<widget name="line" %s backgroundColor="#a9adc0" zPosition="1" />' % pos(60, 614, 1160, 6)
-        + '<widget name="dot" position="%d,%d" size="%d,%d" pixmap="%s/img/dot%d.png" alphatest="off" zPosition="3" />'
-          % (sx(60), sy(617) - dot // 2, dot, dot, DIR, dot)
+        + '<widget name="dot" position="%d,%d" size="%d,%d" pixmap="%s/img/dot%d-0.png" alphatest="off" zPosition="3" />'
+          % (sx(60), sy(617) - dot // 2, dot + 1, dot, DIR, dot)
+        + '<widget name="liveleft" %s backgroundColor="#a9adc0" zPosition="1" />' % pos(60, 614, 490, 6)
+        + text('live', 550, 600, 180, 34, 'APBold', 20, '#c4c7d4')
+        + '<widget name="liveright" %s backgroundColor="#a9adc0" zPosition="1" />' % pos(730, 614, 490, 6)
         + text('elapsed', 60, 636, 160, 34, 'APText', 22, align='left')
         + text('left', 1060, 636, 160, 34, 'APText', 22, align='right')
         + text('status', 240, 678, 800, 30, 'APText', 18, '#9094a0')
@@ -85,37 +99,49 @@ class AirE2Screen(Screen):
     def __init__(self, session):
         self.skin = skin()
         Screen.__init__(self, session)
-        for n in ('title', 'artist', 'line', 'elapsed', 'left', 'status'):
+        for n in ('title', 'artist', 'line', 'elapsed', 'left', 'status', 'liveleft', 'live', 'liveright'):
             self[n] = Label('')
         self['cover'] = Pixmap()
         self['dot'] = Pixmap()
         self.renderProc = None
         self['actions'] = ActionMap(['AirE2Actions', 'MenuActions'],
-            {'close': self.close, 'menu': self.menu}, -1)
+            {'close': self.close, 'menu': self.menu,
+             'playpause': lambda: self.remote('playpause'),
+             'next': lambda: self.remote('next'), 'prev': lambda: self.remote('prev')}, -1)
         self.conf = settings.load_conf()
-        self.proc = self.fd = self.log = None
-        self.job = None
+        self.proc = self.fd = None
+        self.job = self.remoteJob = None
+        self.phone = {}
+        self.last = None
+        self.statusUntil = None
         self.updating = False
         self.restarts = []
         self.buf = b''
         self.pending = {}
         self.track = None
         self.decoding = False
-        self.loader = ePicLoad()
-        self.loader.PictureData.get().append(self.coverReady)
+        self.loader = None
+        self.newLoader()
+        self.dots = [LoadPixmap('%s/img/dot%d-%d.png' % (DIR, dot_size(), n)) for n in range(PHASES)]
         self.old = session.nav.getCurrentlyPlayingServiceReference()
         self.timer = eTimer()
         self.timer.callback.append(self.tick)
+        self.slider = eTimer()
+        self.slider.callback.append(self.slide)
         self.onLayoutFinish.append(self.start)
         self.onClose.append(self.stop)
 
     def start(self):
         self.session.nav.stopService()
-        self.loader.setPara((sx(800), sy(490), 1, 1, False, 1, '#00' + BG[1:]))
+        self['live'].setText('NA ŻYWO')
         self.clear()
         try:
             system.stop_stale_receiver()
             system.prepare_run_dir()
+            log.secrets[:] = [self.conf['password']] if self.conf['password'] else []
+            log.start()
+            log.write('Ustawienia: ' + ', '.join('%s=%s' % (k, show(u'%s' % self.conf[k])) for k in sorted(self.conf) if k != 'password')
+                      + ', hasło ' + ('ustawione' if self.conf['password'] else 'brak'))
             system.make_executable()
             if os.path.exists(PIPE):
                 os.remove(PIPE)
@@ -130,8 +156,16 @@ class AirE2Screen(Screen):
                 self.job = update.Job('auto', update.check)
         self.timer.start(250)
 
+    def newLoader(self):
+        if self.loader is not None:
+            self.loader.PictureData.get().remove(self.coverReady)
+        self.loader = ePicLoad()
+        self.loader.PictureData.get().append(self.coverReady)
+        self.loader.setPara((sx(800), sy(490), 1, 1, False, 1, '#00' + BG[1:]))
+        self.decoding = False
+
     def fail(self, e):
-        traceback.print_exc()
+        log.error()
         self['status'].setText('Błąd: %s' % e)
 
     def startAvahi(self):
@@ -145,12 +179,14 @@ class AirE2Screen(Screen):
             device = self.conf['device'] or system.audio_cards()[0]
             settings.write_private(RECEIVER_CONF, settings.receiver_config(self.conf, device, PIPE))
             env = dict(os.environ, LD_LIBRARY_PATH=system.bindir())
-            self.log = open(LOG, 'ab')
-            self.log.truncate(0)
             # osobna grupa procesów, żeby zamknąć też avahi-publish-service
             self.proc = subprocess.Popen([system.bindir() + '/shairport-sync', '-c', RECEIVER_CONF],
-                env=env, stdout=self.log, stderr=self.log, preexec_fn=os.setsid)
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=os.setsid)
+            out = self.proc.stdout.fileno()
+            fcntl.fcntl(out, fcntl.F_SETFL, fcntl.fcntl(out, fcntl.F_GETFL) | os.O_NONBLOCK)
+            self.output = b''
             settings.write_private(system.PIDFILE, str(self.proc.pid).encode('ascii'))
+            log.write('Odbiornik uruchomiony (pid %d), wyjście dźwięku: %s' % (self.proc.pid, show(u'%s' % device)))
         except Exception as e:
             self.fail(e)
             self.stopReceiver()
@@ -166,10 +202,10 @@ class AirE2Screen(Screen):
             # także po awarii: w grupie mógł zostać avahi-publish-service
             self.killGroup()
             self.proc.wait()
+            self.readOutput(True)
+            self.proc.stdout.close()
+            log.write('Odbiornik zatrzymany (kod %s)' % self.proc.returncode)
         self.proc = None
-        if self.log:
-            self.log.close()
-            self.log = None
 
     def killGroup(self):
         try:
@@ -177,15 +213,23 @@ class AirE2Screen(Screen):
         except OSError:
             pass
 
+    def readOutput(self, last=False):
+        # komunikaty odbiornika trafiają do wspólnego logu
+        try:
+            chunk = os.read(self.proc.stdout.fileno(), 65536)
+        except OSError:
+            chunk = b''
+        lines = (self.output + chunk).split(b'\n')
+        self.output = b'' if last else lines.pop()[-4096:]
+        text = '\n'.join('odbiornik: ' + ' '.join(log.to_str(line).split()) for line in lines if line.strip())
+        if text:
+            log.write(text)
+
     def watchReceiver(self):
         if self.proc is None:
             return
+        self.readOutput()
         if self.proc.poll() is None:
-            try:
-                if os.fstat(self.log.fileno()).st_size > MAX_LOG:
-                    self.log.truncate(0)
-            except (IOError, OSError, ValueError):
-                pass
             return
         code = self.proc.poll()
         self.stopReceiver()
@@ -193,6 +237,7 @@ class AirE2Screen(Screen):
         self.restarts = [t for t in self.restarts if now - t < 60]
         if len(self.restarts) < MAX_RESTARTS:
             self.restarts.append(now)
+            log.write('Odbiornik sam się zakończył (kod %s), uruchamiam ponownie (%d z %d)' % (code, len(self.restarts), MAX_RESTARTS))
             self.buf = b''
             self.clear()
             self.startReceiver()
@@ -204,18 +249,35 @@ class AirE2Screen(Screen):
         self.pending = {}
         self.track = None
         self.stopRender()
-        self.coverData = None
-        self.coverTime = 0
-        self.coverDue = None
-        self.dotX = None
+        self.coverData = self.shownData = None
+        self.coverTries = 0
+        self.coverRetry = None
         self.again = False
-        self.pos = self.total = 0.0
-        self.since = self.clearAt = None
-        for n in ('cover', 'line', 'dot'):
-            self[n].hide()
-        for n in ('elapsed', 'left', 'status'):
-            self[n].setText('')
+        self.play = Progress()
+        self.dotAt = None       # (piksel, przesunięcie), gdzie stoi kropka
+        self.dotPos = None      # dokładna pozycja, płynnie doganiana
+        self.clearAt = self.restoreAt = None
+        self['cover'].hide()
+        self.showBar(None)
+        self['status'].setText('')
         self.showText()
+
+    def showBar(self, kind):
+        # kind: 'slider', 'live' albo None
+        self.bar = kind
+        for names, on in ((('line', 'dot'), kind == 'slider'), (('liveleft', 'live', 'liveright'), kind == 'live')):
+            for n in names:
+                if on:
+                    self[n].show()
+                else:
+                    self[n].hide()
+        if kind == 'slider':
+            self.slider.start(SLIDE_MS)
+        else:
+            self.slider.stop()
+            self.dotAt = self.dotPos = None
+            for n in ('elapsed', 'left'):
+                self.setIfNew(n, '')
 
     def showText(self):
         playing = self.info['minm']
@@ -251,44 +313,72 @@ class AirE2Screen(Screen):
         for code, data in items:
             self.handle(code, data)
         if self.clearAt and time.time() > self.clearAt:
+            if self.info['minm']:
+                self.last = (self.info, self.coverData, time.time())
             self.clear()
-        if self.coverDue and time.time() > self.coverDue:
-            self.hideCover()
-        if self.renderProc is not None:
-            if self.renderProc.poll() is None and time.time() - self.renderStart > RENDER_TIMEOUT:
-                self.renderProc.kill()
-                self.renderProc.wait()
-            if self.renderProc.poll() is not None:
-                self.renderDone()
-        if self.total:
-            now = self.pos + (time.time() - self.since if self.since else 0)
-            now = max(0, min(now, self.total))
-            dot = dot_size()
-            x = sx(60) + int((sx(1160) - dot) * now / self.total)
-            if self.dotX is None:
-                self['line'].show()
-                self['dot'].show()
-            if x != self.dotX:
-                self.dotX = x
-                self['dot'].instance.move(ePoint(x, sy(617) - dot // 2))
-            sec = int(now)
+        if self.restoreAt and time.time() > self.restoreAt:
+            self.restoreLast()
+        if self.statusUntil and time.time() > self.statusUntil:
+            self.statusUntil = None
+            self['status'].setText('')
+        if self.remoteJob is not None and self.remoteJob.done:
+            self.remoteDone()
+        self.watchCover()
+        self.updateBar()
+
+    def updateBar(self):
+        was = self.play.live
+        self.play.check()
+        if self.play.live and not was:
+            log.write('Na żywo: ' + self.play.reason)
+        kind = None
+        if self.play.live and self.info['minm']:
+            kind = 'live'
+        elif self.play.total and not self.play.live:
+            kind = 'slider'
+        if kind != self.bar:
+            self.showBar(kind)
+        if kind == 'slider':
+            sec = int(min(self.play.now(), self.play.total))
             self.setIfNew('elapsed', clock(sec))
-            self.setIfNew('left', '-' + clock(int(self.total) - sec))
+            self.setIfNew('left', '-' + clock(int(self.play.total) - sec))
+
+    def slide(self):
+        if self.bar != 'slider' or not self.play.total:
+            return
+        dot = dot_size()
+        target = sx(60) + (sx(1160) - dot) * min(self.play.now() / self.play.total, 1.0)
+        # po przewinięciu kropka dojeżdża, zamiast skakać
+        self.dotPos = target if self.dotPos is None else self.dotPos + (target - self.dotPos) * 0.25
+        step = int(round(self.dotPos * PHASES))
+        at = divmod(step, PHASES)
+        if at == self.dotAt:
+            return
+        if self.dotAt is None or at[1] != self.dotAt[1]:
+            self['dot'].instance.setPixmap(self.dots[at[1]])
+        if self.dotAt is None or at[0] != self.dotAt[0]:
+            self['dot'].instance.move(ePoint(at[0], sy(617) - dot // 2))
+        self.dotAt = at
 
     def handle(self, code, data):
+        if self.conf['debug'] and code not in ('phb0', 'phbt'):
+            log.write('metadane %s: %s' % (code, '%d bajtów' % len(data) if code == 'PICT' else repr(data[:80])))
         if code in ('pend', 'disc'):
             # chwila zwłoki, bo przy zmianie utworu strumień może ruszyć od nowa
-            self.clearAt = time.time() + 2
-            if self.since:
-                self.pos += time.time() - self.since
-                self.since = None
+            self.clearAt = time.time() + 4
+            self.play.pause()
+            log.write('Koniec odtwarzania' if code == 'pend' else 'Telefon rozłączony')
             return
         if code in ('pbeg', 'prsm', 'minm', 'PICT', 'prgr'):
             self.clearAt = None
+        if code == 'pbeg':
+            log.write('Początek odtwarzania')
+            if self.last and not self.info['minm']:
+                self.restoreAt = time.time() + 3
         if code == 'mdst':
             self.pending = {}
-        elif code in self.info:
-            self.pending[code] = ' '.join(data.decode('utf-8', 'replace').split())
+        elif code in self.info or code == 'astm':
+            self.pending[code] = data
         elif code == 'mden':
             self.newText()
         elif code == 'PICT':
@@ -297,27 +387,30 @@ class AirE2Screen(Screen):
             try:
                 start, cur, end = [int(x) for x in data.decode('ascii').split('/')]
             except ValueError:
+                log.write('Nieczytelny postęp: %r' % data[:80])
                 return
-            self.pos = ((cur - start) % 2**32) / 44100.0
-            if self.pos > 86400:
-                self.pos = 0.0
-            self.total = ((end - start) % 2**32) / 44100.0
-            self.since = time.time()
-            if not self.total:  # np. radio na żywo
-                self.dotX = None
-                for n in ('line', 'dot'):
-                    self[n].hide()
-                for n in ('elapsed', 'left'):
-                    self.setIfNew(n, '')
+            live = self.play.live
+            self.play.progress(start, cur, end)
+            log.write('Postęp: %s z %s%s' % (clock(self.play.pos), clock(self.play.total),
+                                             ', na żywo: ' + self.play.reason if self.play.live else
+                                             ', koniec treści na żywo' if live else ''))
         elif code in ('pfls', 'paus'):
-            if self.since:
-                self.pos += time.time() - self.since
-                self.since = None
-        elif code in ('prsm', 'pres') and not self.since:
-            self.since = time.time()
+            self.play.pause()
+        elif code in ('pbeg', 'prsm', 'pres'):
+            self.play.play()
+        elif code == 'clip':
+            self.phone = dict(self.phone, clip=data.decode('ascii', 'replace'), port=None)
+            log.write('Połączenie z ' + show(self.phone['clip']))
+        elif code in ('daid', 'acre'):
+            self.phone[code] = data.decode('ascii', 'replace').strip()
+        elif code in ('snua', 'sdsc', 'odsc', 'stal'):
+            names = {'snua': 'Nadawca', 'sdsc': 'Format wejścia', 'odsc': 'Format wyjścia', 'stal': 'Zacięta transmisja metadanych'}
+            log.write('%s: %s' % (names[code], show(data.decode('utf-8', 'replace'))))
 
     def newText(self):
         new, self.pending = self.pending, {}
+        length = new.pop('astm', None)
+        new = dict((k, u' '.join(v.decode('utf-8', 'replace').split())) for k, v in new.items())
         if 'minm' in new:
             # pełny opis utworu: czego w nim nie ma, tego nie zostawiamy po poprzednim
             self.info = dict((k, new.get(k, u'')) for k in self.info)
@@ -327,24 +420,60 @@ class AirE2Screen(Screen):
         track = tuple(self.info[k] for k in ('minm', 'asar', 'asal'))
         if track != self.track:
             self.track = track
-            # okładka przychodzi tuż przed opisem albo po nim; gdy jej nie ma, znika poprzednia
-            if time.time() - self.coverTime > 3:
-                self.coverDue = time.time() + 5
+            log.write('Utwór: %s' % show(u' | '.join(track)))
+            self.play.track(length)
+            if self.play.live:
+                log.write('Na żywo: ' + self.play.reason)
 
     def newCover(self, data):
-        self.coverTime = time.time()
-        self.coverDue = None
-        if not data or len(data) > MAX_COVER:
-            self.hideCover()
-        elif data != self.coverData:
+        # okładka zostaje na ekranie, dopóki nie przyjdzie następna: pusta ramka wygląda gorzej
+        if not data:
+            log.write('Okładka: telefon przysłał pustą, zostaje poprzednia')
+        elif len(data) > MAX_COVER:
+            log.write('Okładka: za duża (%d KB), zostaje poprzednia' % (len(data) // 1024))
+        elif data == self.coverData:
+            log.write('Okładka: ta sama co poprzednio')
+        else:
+            log.write('Okładka: %s, %d KB' % (picture_kind(data), len(data) // 1024 + 1))
             self.coverData = data
+            self.coverTries = 0
             self.drawCover()
 
-    def hideCover(self):
-        self.stopRender()
-        self.coverData = self.coverDue = None
-        self.again = False
-        self['cover'].hide()
+    def watchCover(self):
+        now = time.time()
+        if self.renderProc is not None:
+            if self.renderProc.poll() is None and now - self.renderStart > RENDER_TIMEOUT:
+                log.write('Okładka: rysowanie trwa za długo, przerywam')
+                self.renderProc.kill()
+                self.renderProc.wait()
+            if self.renderProc.poll() is not None:
+                self.renderDone()
+        elif self.decoding:
+            if now - self.decodeStart > DECODE_TIMEOUT:
+                self.newLoader()
+                self.coverFailed('E2 nie odpowiada przy wczytywaniu')
+        elif self.coverData and self.coverData is not self.shownData and self.coverRetry and now >= self.coverRetry:
+            # okładka jest, a nie ma jej na ekranie
+            self.drawCover()
+
+    def coverFailed(self, why):
+        self.coverRetry = time.time() + 1 if self.coverTries < COVER_TRIES else None
+        log.write('Okładka: %s (próba %d z %d)' % (why, self.coverTries, COVER_TRIES))
+
+    def restoreLast(self):
+        # wznowienie po pauzie: telefon nie zawsze wysyła opis i okładkę drugi raz
+        self.restoreAt = None
+        info, cover, when = self.last
+        if self.info['minm'] or time.time() - when > RESTORE_LIMIT:
+            return
+        log.write('Przywracam opis i okładkę sprzed przerwy')
+        self.info = info
+        self.track = tuple(info[k] for k in ('minm', 'asar', 'asal'))
+        self.showText()
+        if cover and not self.coverData:
+            self.coverData = cover
+            self.coverTries = 0
+            self.drawCover()
 
     def drawCover(self):
         if not self.coverData:
@@ -352,6 +481,9 @@ class AirE2Screen(Screen):
         if self.decoding or self.renderProc is not None:
             self.again = True
             return
+        self.coverTries += 1
+        self.coverRetry = None
+        self.drawing = self.coverData
         size = s(340)
         top = max((sy(490) - size) * 70 // 150, 0)
         try:
@@ -362,24 +494,24 @@ class AirE2Screen(Screen):
             self.renderProc = subprocess.Popen([system.bindir() + '/render', COVER, OUT,
                 str(sx(800)), str(sy(490)), str(size), str(top), '1' if self.conf['ambi'] else '0'])
         except (IOError, OSError):
-            traceback.print_exc()
             self.renderProc = None
-            self.hideCover()
+            log.error()
+            self.coverFailed('nie udało się uruchomić rysowania')
 
     def renderDone(self):
-        ok = self.renderProc.poll() == 0
+        code = self.renderProc.poll()
         self.renderProc = None
-        if ok:
-            self.decoding = True
-            ok = self.loader.startDecode(OUT) == 0
-            if ok:
-                return
-            self.decoding = False
         if self.again:
             self.again = False
             self.drawCover()
+        elif code != 0:
+            self.coverFailed('obrazu nie da się narysować, kod %s' % code)
         else:
-            self.hideCover()
+            self.decoding = True
+            self.decodeStart = time.time()
+            if self.loader.startDecode(OUT) != 0:
+                self.decoding = False
+                self.coverFailed('E2 nie przyjęło obrazu')
 
     def stopRender(self):
         if self.renderProc is not None:
@@ -394,12 +526,30 @@ class AirE2Screen(Screen):
             return
         if self.again:
             self.again = False
+            self.coverTries = 0
             self.drawCover()
             return
         pic = self.loader.getData()
         if pic:
             self['cover'].instance.setPixmap(pic)
             self['cover'].show()
+            if self.shownData is not self.drawing:
+                log.write('Okładka: na ekranie po %.1f s' % (time.time() - self.renderStart))
+            self.shownData = self.drawing
+        else:
+            self.coverFailed('E2 nie wczytało obrazu')
+
+    def remote(self, command):
+        if self.updating or self.remoteJob is not None:
+            return
+        self.remoteJob = update.Job(command, remote.send, command, self.phone)
+
+    def remoteDone(self):
+        job, self.remoteJob = self.remoteJob, None
+        log.write('Pilot: %s, %s' % (job.kind, job.error or 'przyjęte'))
+        if job.error:
+            self['status'].setText('Pilot: ' + job.error)
+            self.statusUntil = time.time() + 4
 
     def menu(self):
         if self.updating:
@@ -409,7 +559,9 @@ class AirE2Screen(Screen):
         auto = 'Szukaj nowej wersji przy starcie: ' + ('tak (wyłącz)' if self.conf['updates'] else 'nie (włącz)')
         self.session.openWithCallback(self.menuDone, ChoiceBox, title='Ustawienia AirE2 ' + VERSION,
             list=[('Zmień nazwę odbiornika', 'name'), (ambi, 'ambi'), ('Wyjście dźwięku', 'audio'),
-                  (password, 'password'), ('Sprawdź aktualizację', 'check'), (auto, 'updates')])
+                  (password, 'password'), ('Sprawdź aktualizację', 'check'), (auto, 'updates'),
+                  ('Zapisz log do pliku', 'savelog'),
+                  ('Dokładny log: ' + ('tak (wyłącz)' if self.conf['debug'] else 'nie (włącz)'), 'debug')])
 
     def menuDone(self, choice):
         if not choice:
@@ -417,6 +569,7 @@ class AirE2Screen(Screen):
         if choice[1] == 'ambi':
             self.conf['ambi'] = not self.conf['ambi']
             self.save()
+            self.coverTries = 0
             self.drawCover()
         elif choice[1] == 'audio':
             self.session.openWithCallback(self.audioDone, ChoiceBox, title='Wyjście dźwięku',
@@ -431,6 +584,13 @@ class AirE2Screen(Screen):
         elif choice[1] == 'updates':
             self.conf['updates'] = not self.conf['updates']
             self.save()
+        elif choice[1] == 'savelog':
+            path = log.save()
+            self.message('Log zapisany:\n%s\n\nJest w nim nazwa telefonu i tytuły utworów, nie ma hasła.' % path if path else
+                         'Nie udało się zapisać logu.', MessageBox.TYPE_INFO if path else MessageBox.TYPE_ERROR)
+        elif choice[1] == 'debug':
+            self.conf['debug'] = not self.conf['debug']
+            self.restart()
         else:
             self.session.openWithCallback(self.nameDone, VirtualKeyBoard,
                 title='Nazwa odbiornika', text=show(self.conf['name']))
@@ -452,6 +612,8 @@ class AirE2Screen(Screen):
                          % settings.MAX_PASSWORD, MessageBox.TYPE_ERROR)
             return
         self.conf['password'] = password
+        if password:
+            log.secrets.append(password)
         self.restart()
 
     def audioDone(self, choice):
@@ -460,6 +622,7 @@ class AirE2Screen(Screen):
             self.restart()
 
     def save(self):
+        log.write('Zmiana ustawień')
         if not settings.save_conf(self.conf):
             self.message('Nie udało się zapisać ustawień w %s' % settings.CONF, MessageBox.TYPE_ERROR)
 
@@ -476,6 +639,7 @@ class AirE2Screen(Screen):
             self.startReceiver()
 
     def jobDone(self, job):
+        log.write('Aktualizacja (%s): %s' % (job.kind, job.error or (job.result and 'jest nowa wersja' if job.kind != 'download' else 'pobrana') or 'brak nowszej'))
         if job.kind == 'download':
             if job.error:
                 self['status'].setText('')
@@ -516,6 +680,8 @@ class AirE2Screen(Screen):
 
     def updateInstalled(self, *args):
         update.remove_package()
+        restart.remove_flag()
+        log.write('Po instalacji na dysku jest wersja %s' % update.installed_version())
         if update.is_newer(update.installed_version() or ''):
             self.session.openWithCallback(self.restartGui, MessageBox,
                 'Zainstalowano AirE2 %s.\nZrestartować teraz GUI dekodera?' % update.installed_version(),
@@ -534,9 +700,12 @@ class AirE2Screen(Screen):
 
     def stop(self):
         self.timer.stop()
+        self.slider.stop()
         self.loader.PictureData.get().remove(self.coverReady)
         self.stopReceiver()
         self.stopRender()
+        log.write('Wtyczka zamknięta')
+        system.clean_run_dir()
         if self.fd is not None:
             os.close(self.fd)
             self.fd = None

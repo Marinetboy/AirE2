@@ -25,6 +25,8 @@ def main(session, **kwargs):
 
 
 def Plugins(**kwargs):
-    return PluginDescriptor(name='AirE2', description='Muzyka z iPhone\'a na dekoderze',
-                            where=[PluginDescriptor.WHERE_PLUGINMENU, PluginDescriptor.WHERE_EXTENSIONSMENU],
-                            fnc=main)
+    from .restart import session_start
+    return [PluginDescriptor(name='AirE2', description='Muzyka z iPhone\'a na dekoderze',
+                             where=[PluginDescriptor.WHERE_PLUGINMENU, PluginDescriptor.WHERE_EXTENSIONSMENU],
+                             fnc=main),
+            PluginDescriptor(where=PluginDescriptor.WHERE_SESSIONSTART, fnc=session_start)]

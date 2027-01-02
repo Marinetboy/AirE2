@@ -57,11 +57,36 @@ cat > "$T/control/postinst" <<'END'
 #!/bin/sh
 D=/usr/lib/enigma2/python/Plugins/Extensions
 rm -rf "$D/AirE2/__pycache__" "$D"/AirE2/*.pyc "$D"/AirE2/*.pyo
+# porządek w /tmp: wgrana paczka, instalator i pliki po wersji 1.0
+rm -f /tmp/enigma2-plugin-extensions-aire2*.ipk /tmp/aire2.ipk /tmp/aire2.pipe /tmp/aire2.cover /tmp/aire2.png /tmp/aire2.pid /tmp/aire2.log
+grep -q "Instalator AirE2" /tmp/install.sh 2>/dev/null && rm -f /tmp/install.sh
 for old in AirPlayPL E2Air; do
   [ -d "$D/$old" ] && echo "Masz jeszcze starą wtyczkę $old. Możesz ją usunąć: rm -r $D/$old"
 done
 [ -x /etc/init.d/avahi-daemon ] && /etc/init.d/avahi-daemon start >/dev/null 2>&1
 echo "AirE2 zainstalowany. Zrestartuj GUI dekodera."
+# O restart pyta: wtyczka (gdy to ona aktualizuje), install.sh w terminalu albo okno na telewizorze.
+if [ ! -e /tmp/aire2/update.ipk ] && [ ! -e /tmp/.aire2-terminal ]; then
+  F=/tmp/.aire2-restart
+  touch $F
+  # Działające AirE2 1.2 lub nowsze zabiera ten plik i samo pyta. Gdy nikt go nie zabrał, próbujemy OpenWebif.
+  (
+    sleep 10
+    [ -e $F ] || exit 0
+    rm -f $F
+    W=http://127.0.0.1/web
+    wget -q -O - "$W/message?type=0&timeout=60&text=AirE2%20jest%20zainstalowane.%20Zrestartowa%C4%87%20teraz%20E2%3F" >/dev/null 2>&1 || exit 0
+    n=0
+    while [ $n -lt 32 ]; do
+      sleep 2
+      case "$(wget -q -O - "$W/messageanswer?getanswer=now" 2>/dev/null)" in
+        *YES*|*TAK*) wget -q -O - "$W/powerstate?newstate=3" >/dev/null 2>&1; break ;;
+        *" NO!"*|*NIE!*) break ;;
+      esac
+      n=$((n+1))
+    done
+  ) >/dev/null 2>&1 </dev/null &
+fi
 exit 0
 END
 chmod 755 "$T/control/preinst" "$T/control/postinst"

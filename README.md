@@ -29,7 +29,10 @@ opkg install /tmp/enigma2-plugin-extensions-aire2.ipk
 
 1. Uruchom **AirE2** z menu wtyczek. Bieżący kanał się zatrzyma.
 2. Na iPhonie otwórz Centrum sterowania, dotknij ikony AirPlay i wybierz **Dekoder**.
-3. **EXIT** lub **RETURN** kończy i wraca do kanału.
+3. **OK** lub **PLAY/PAUSE** zatrzymuje i wznawia, **strzałki w lewo i prawo** zmieniają utwór (jeśli telefon na to pozwala).
+4. **EXIT** lub **RETURN** kończy i wraca do kanału.
+
+Przy radiu i transmisjach zamiast suwaka jest napis **NA ŻYWO**.
 
 Pod przyciskiem **MENU** jest zmiana nazwy odbiornika, ambilight wokół okładki, wybór wyjścia dźwięku, hasło i aktualizacje. Bez hasła puścić muzykę może każdy w Twojej sieci.
 
@@ -45,7 +48,7 @@ Po otwarciu AirE2 sprawdza na GitHubie, czy jest nowsze wydanie, i pyta, czy je 
 | Zgemma H17 Combo | Działa |
 | inne ARM, ARM64, MIPS (mipsel) | skompilowane, nieprzetestowane |
 
-Wymagane: glibc 2.25 lub nowsza i działające ALSA. Obrazy: tworzone z myślą o EGAMI, OpenATV i OpenPLi. Jeśli działa (lub nie) na Twoim modelu, załóż zgłoszenie i dołącz model, obraz oraz `/tmp/aire2/aire2.log`.
+Wymagane: glibc 2.25 lub nowsza i działające ALSA. Obrazy: tworzone z myślą o EGAMI, OpenATV i OpenPLi. Jeśli działa (lub nie) na Twoim modelu, załóż zgłoszenie i dołącz log (**MENU > Zapisz log do pliku**).
 
 ## Czego nie robi
 
@@ -57,14 +60,13 @@ To odbiornik dźwięku w klasycznym AirPlay. Nie ma klonowania ekranu, wideo ani
 - **iPhone pyta o hasło:** to hasło z MENU wtyczki. Puste pole je wyłącza.
 - **Błąd certyfikatu przy aktualizacji:** sprawdź datę na dekoderze i wpisz `opkg install ca-certificates`.
 - **Cisza:** wybierz inne wyjście w MENU.
-- **Cokolwiek innego:** `cat /tmp/aire2/aire2.log`.
+- **Cokolwiek innego:** wybierz **MENU > Zapisz log do pliku** i dołącz go do zgłoszenia. Trafia na dysk, pendrive albo do `/tmp`. Jest w nim opis dekodera, nazwa telefonu i tytuły utworów, a nie ma hasła. Gdy problem jest trudny, najpierw włącz **Dokładny log** i powtórz to, co nie działa. Bieżący log leży w `/tmp/aire2/aire2.log`.
 
 ## Budowanie
 
 ```sh
 pip install ziglang
 sh build/build.sh arm        # aarch64, mipsel
-python3 tests/test_aire2.py
 sh build/ipk.sh
 ```
 
@@ -74,7 +76,7 @@ Potrzebne są też `autoconf automake libtool autopoint flex bison pkg-config gi
 
 1. Zmień numer w `plugin/AirE2/version.py`.
 2. Uruchom `sh build/ipk.sh`.
-3. Utwórz na GitHubie wydanie z tagiem takim jak numer (np. `v1.1.0`) i dołącz plik `dist/enigma2-plugin-extensions-aire2.ipk` bez zmiany nazwy.
+3. Utwórz na GitHubie wydanie z tagiem takim jak numer (np. `v1.2.0`) i dołącz plik `dist/enigma2-plugin-extensions-aire2.ipk` bez zmiany nazwy.
 
 Wtyczka pomija szkice i wydania oznaczone jako pre-release.
 

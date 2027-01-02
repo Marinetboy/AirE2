@@ -5,7 +5,7 @@ import os
 
 CONF = '/etc/enigma2/aire2.json'
 DEFAULTS = {'name': u'Dekoder', 'ambi': True, 'device': None, 'password': u'',
-            'updates': True, 'skip': u''}
+            'updates': True, 'skip': u'', 'debug': False}
 # nazwa w sieci ma najwyżej 63 bajty, z czego 13 zajmuje identyfikator odbiornika
 MAX_NAME = 50
 MAX_PASSWORD = 32
@@ -36,7 +36,7 @@ def load_conf():
         return conf
     if not isinstance(saved, dict):
         return conf
-    for key in ('ambi', 'updates'):
+    for key in ('ambi', 'updates', 'debug'):
         if isinstance(saved.get(key), bool):
             conf[key] = saved[key]
     for key in ('device', 'skip'):
@@ -80,5 +80,6 @@ def receiver_config(conf, device, pipe):
         lines.append(u'  password = %s;' % quote(conf['password']))
     lines += [u'};',
               u'metadata = { enabled = "yes"; include_cover_art = "yes"; pipe_name = %s; };' % quote(pipe),
-              u'alsa = { output_device = %s; };' % quote(device), u'']
+              u'alsa = { output_device = %s; };' % quote(device),
+              u'diagnostics = { log_verbosity = %d; };' % (1 if conf['debug'] else 0), u'']
     return u'\n'.join(lines).encode('utf-8')

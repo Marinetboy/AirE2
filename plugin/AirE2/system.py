@@ -76,6 +76,33 @@ def audio_cards():
     return cards + ['default']
 
 
+def find_process(name):
+    """Czy działa program o tej nazwie."""
+    for pid in os.listdir('/proc'):
+        if pid.isdigit():
+            try:
+                with open('/proc/%s/comm' % pid) as f:
+                    if f.read().strip() == name[:15]:
+                        return True
+            except (IOError, OSError):
+                pass
+    return False
+
+
+def clean_run_dir():
+    """Po zamknięciu wtyczki w /tmp zostaje tylko log."""
+    try:
+        names = os.listdir(RUN)
+    except OSError:
+        return
+    for name in names:
+        if not name.startswith('aire2.log'):
+            try:
+                os.remove(os.path.join(RUN, name))
+            except OSError:
+                pass
+
+
 def _is_receiver(pid):
     try:
         with open('/proc/%d/cmdline' % pid, 'rb') as f:
