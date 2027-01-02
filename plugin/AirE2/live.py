@@ -6,6 +6,7 @@ import time
 RATE = 44100.0
 MAX_TOTAL = 12 * 3600       # dłuższy "utwór" to stacja na żywo
 GRACE = 5                   # tyle sekund czekamy na dane o postępie
+SHORT_GRACE = 2.5           # a tyle, gdy telefon nie podał nawet długości utworu
 try:
     clock = time.monotonic  # zegar dekodera potrafi skoczyć po zsynchronizowaniu z satelitą
 except AttributeError:
@@ -22,6 +23,7 @@ class Progress(object):
         self.overrun = None     # zakres, który już raz się skończył, a muzyka gra dalej
         self.stamp = None       # kiedy przyszedł ostatni postęp
         self.deadline = None    # do kiedy czekamy na postęp nowego utworu
+        self.paused = False     # telefon zgłosił pauzę
         self.known = False      # utwór ma podaną długość, więc nie jest na żywo
 
     def now(self):
@@ -39,6 +41,14 @@ class Progress(object):
             self.pos = self.now()
             self.since = None
 
+    def state(self, playing):
+        """Pole caps z opisu utworu: 1 gra, 2 pauza."""
+        self.paused = not playing
+        if playing:
+            self.play()
+        else:
+            self.pause()
+
     def set_live(self, reason):
         self.live, self.reason, self.deadline = True, reason, None
 
@@ -48,7 +58,8 @@ class Progress(object):
         if self.pos > 86400:    # początek jeszcze przed nami
             self.pos = 0.0
         self.total = ((end - start) % 2**32) / RATE
-        self.since = self.stamp = clock()
+        self.stamp = clock()
+        self.since = None if self.paused else self.stamp
         self.range, self.deadline = (start, end), None
         if self.total < 1:
             self.set_live('zerowa długość')
@@ -70,7 +81,8 @@ class Progress(object):
             if ms == 0:
                 self.set_live('tytuł bez długości')
             else:
-                self.deadline = clock() + GRACE
+                if self.known or self.deadline is None:
+                    self.deadline = clock() + (GRACE if self.known else SHORT_GRACE)
                 if self.known:
                     self.live = False
                     self.total = 0.0    # postęp poprzedniego utworu już nie pasuje

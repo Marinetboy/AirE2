@@ -1,8 +1,14 @@
-/* render IN OUT width height cover top ambilight */
+/* render IN OUT width height cover top ambilight
+   ambilight: 0 bez tla, 1 nieruchome, 2 czesci okladki i kolory dla lava.c */
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
+#include "lava.h"
 #include <sys/resource.h>
+#ifdef __arm__
+#include <sys/auxv.h>
+#endif
 /* okladka przychodzi z sieci: tylko JPEG i PNG, z limitem wymiarow, pamieci i czasu */
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_PNG
@@ -43,7 +49,58 @@ static void blur(float *src, float *dst, int gw, int gh, int dx, int dy, float s
             for (int k = 0; k < 4; k++) dst[(y * gw + x) * 4 + k] = s[k] / sum;
         }
 }
+/* okladka w trzech prostokatach (srodek, lewy i prawy brzeg bez rogow) oraz kolory i rogi dla lava.c */
+static int write_parts(const char *out, int S) {
+    int R = lava_radius(S), ok = 1; float step = (float)side / S; char path[600];
+    unsigned char *pix = malloc((size_t)S * S * 3);
+    if (!pix) return 0;
+    for (int y = 0; y < S; y++)
+        for (int x = 0; x < S; x++) {
+            float c[3]; area(x * step, y * step, (x + 1) * step, (y + 1) * step, c);
+            for (int k = 0; k < 3; k++) pix[(y * S + x) * 3 + k] = cl(c[k] + .5f, 0, 255);
+        }
+    stbi_write_png_compression_level = 1; stbi_write_force_png_filter = 0;
+    snprintf(path, sizeof path, "%s-mid.png", out);
+    ok &= stbi_write_png(path, S - 2 * R, S, 3, pix + R * 3, S * 3);
+    snprintf(path, sizeof path, "%s-left.png", out);
+    ok &= stbi_write_png(path, R, S - 2 * R, 3, pix + R * S * 3, S * 3);
+    snprintf(path, sizeof path, "%s-right.png", out);
+    ok &= stbi_write_png(path, R, S - 2 * R, 3, pix + (R * S + S - R) * 3, S * 3);
+    /* 8 kolorow z obwodu okladki, zywe licza sie mocniej; kolejnosc jak katy plam: od prawej, zgodnie z ruchem wskazowek */
+    static const int cx[BLOBS] = {2, 2, 1, 0, 0, 0, 1, 2}, cy[BLOBS] = {1, 2, 2, 2, 1, 0, 0, 0};
+    struct lava_file head; memset(&head, 0, sizeof head); head.radius = R;
+    for (int i = 0; i < BLOBS; i++) {
+        float sum = 0, *c = head.color[i];
+        for (int y = cy[i] * S / 3; y < (cy[i] + 1) * S / 3; y += 2)
+            for (int x = cx[i] * S / 3; x < (cx[i] + 1) * S / 3; x += 2) {
+                unsigned char *p = pix + (y * S + x) * 3;
+                int hi = p[0] > p[1] ? p[0] : p[1], lw = p[0] < p[1] ? p[0] : p[1];
+                if (p[2] > hi) hi = p[2];
+                if (p[2] < lw) lw = p[2];
+                float w = 4 + (hi - lw) * (hi - lw) / 64.f;
+                sum += w; for (int k = 0; k < 3; k++) c[k] += p[k] * w;
+            }
+        float m = 0; for (int k = 0; k < 3; k++) m += (c[k] /= sum) / 3;
+        for (int k = 0; k < 3; k++) c[k] = cl(m + (c[k] - m) * 1.3f, 0, 255);
+        float lum = .3f * c[0] + .6f * c[1] + .1f * c[2], dim = lum > 130 ? 130 / lum : 1;
+        for (int k = 0; k < 3; k++) c[k] *= dim;
+    }
+    snprintf(path, sizeof path, "%s.colors", out);
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    ok &= fwrite(&head, sizeof head, 1, f) == 1;
+    for (int q = 0; q < 4; q++)
+        for (int y = 0; y < R; y++)
+            ok &= fwrite(pix + ((q & 2 ? S - R + y : y) * S + (q & 1 ? S - R : 0)) * 3, 3, R, f) == (size_t)R;
+    return !fclose(f) && ok;
+}
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "lava")) {
+#ifdef __arm__
+        if (!(getauxval(AT_HWCAP) & 1 << 12)) return 3;   /* procesor bez NEON */
+#endif
+        return lava_main(argc, argv);
+    }
     if (argc != 8) return 2;
     int CW = atoi(argv[3]), CH = atoi(argv[4]), S = atoi(argv[5]), top = atoi(argv[6]), ambi = atoi(argv[7]), ch;
     if (CW < 16 || CW > 3000 || CH < 16 || CH > 2000 || S < CELLS || S > CW || top < 0 || top + S > CH) return 2;
@@ -53,6 +110,7 @@ int main(int argc, char **argv) {
     img = stbi_load(argv[1], &W, &H, &ch, 3);
     if (!img) return 1;
     side = W < H ? W : H; ox = (W - side) / 2; oy = (H - side) / 2;
+    if (ambi == 2) return !write_parts(argv[2], S);
     int L = (CW - S) / 2;
     float cell = (float)S / CELLS, mean[3] = {0};
     int gw = CW / cell + 3, gh = CH / cell + 3;

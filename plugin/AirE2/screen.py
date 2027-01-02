@@ -18,8 +18,9 @@ from Tools.LoadPixmap import LoadPixmap
 from keymapparser import readKeymap
 
 from . import log, remote, restart, settings, system, update
+from .lava import PERIODS, Lava
 from .live import Progress
-from .meta import MAX_COVER, parse
+from .meta import MAX_COVER, parse, trim_jpeg
 from .version import VERSION
 
 DIR = system.DIR
@@ -59,6 +60,11 @@ def dot_size():
 def clock(sec):
     return '%d:%02d' % divmod(int(max(sec, 0)), 60)
 
+def cover_box():
+    # bok okładki, odstęp od góry i promień rogów (taki sam liczy build/lava.h)
+    side = s(340)
+    return side, max((sy(490) - side) * 70 // 150, 0), max(side * 3 // 100, 1)
+
 def picture_kind(data):
     for start, name in ((b'\xff\xd8', 'JPEG'), (b'\x89PNG', 'PNG'), (b'GIF8', 'GIF'), (b'RIFF', 'WebP')):
         if data.startswith(start):
@@ -79,9 +85,18 @@ def skin():
         return ('<widget name="%s" %s font="%s;%d" foregroundColor="%s" backgroundColor="%s" '
                 'halign="%s" valign="center" noWrap="1" zPosition="2" />'
                 % (name, pos(x, y, w, h), font, s(size), color, BG, align))
+    def box(name, x, y, w, h, z):
+        return '<widget name="%s" position="%d,%d" size="%d,%d" alphatest="off" zPosition="%d" />' % (name, x, y, w, h, z)
     dot = dot_size()
+    side, top, radius = cover_box()
+    left = sx(240) + (sx(800) - side) // 2
     return ('<screen position="0,0" size="%d,%d" flags="wfNoBorder" backgroundColor="%s">' % (sx(1280), sy(720), BG)
         + '<widget name="cover" %s alphatest="off" zPosition="0" />' % pos(240, 0, 800, 490)
+        # lawa: ruchome tło, a na nim okładka w trzech częściach, bo rogi rysuje tło
+        + box('ambient', sx(240), 0, sx(800), sy(490), 0)
+        + box('covermid', left + radius, top, side - 2 * radius, side, 1)
+        + box('coverleft', left, top + radius, radius, side - 2 * radius, 1)
+        + box('coverright', left + side - radius, top + radius, radius, side - 2 * radius, 1)
         + text('title', 60, 494, 1160, 54, 'APBold', 38)
         + text('artist', 60, 550, 1160, 40, 'APText', 25, '#c4c7d4')
         + '<widget name="line" %s backgroundColor="#a9adc0" zPosition="1" />' % pos(60, 614, 1160, 6)
@@ -95,14 +110,18 @@ def skin():
         + text('status', 240, 678, 800, 30, 'APText', 18, '#9094a0')
         + '</screen>')
 
+PARTS = ('mid', 'left', 'right')
+LAVA_WIDGETS = ('ambient',) + tuple('cover' + n for n in PARTS)
+AMBIENT_NAMES = {'lava': 'lawa', 'static': 'zwykły', 'off': 'wyłączony'}
+
 class AirE2Screen(Screen):
     def __init__(self, session):
         self.skin = skin()
         Screen.__init__(self, session)
         for n in ('title', 'artist', 'line', 'elapsed', 'left', 'status', 'liveleft', 'live', 'liveright'):
             self[n] = Label('')
-        self['cover'] = Pixmap()
-        self['dot'] = Pixmap()
+        for n in ('cover', 'dot') + LAVA_WIDGETS:
+            self[n] = Pixmap()
         self.renderProc = None
         self['actions'] = ActionMap(['AirE2Actions', 'MenuActions'],
             {'close': self.close, 'menu': self.menu,
@@ -114,6 +133,9 @@ class AirE2Screen(Screen):
         self.phone = {}
         self.last = None
         self.statusUntil = None
+        self.lava = None
+        self.lavaBroken = False
+        self.parts = None       # (numer okładki, części) czekające na klatkę w nowych kolorach
         self.updating = False
         self.restarts = []
         self.buf = b''
@@ -128,6 +150,8 @@ class AirE2Screen(Screen):
         self.timer.callback.append(self.tick)
         self.slider = eTimer()
         self.slider.callback.append(self.slide)
+        self.lavaTimer = eTimer()
+        self.lavaTimer.callback.append(self.flow)
         self.onLayoutFinish.append(self.start)
         self.onClose.append(self.stop)
 
@@ -258,6 +282,7 @@ class AirE2Screen(Screen):
         self.dotPos = None      # dokładna pozycja, płynnie doganiana
         self.clearAt = self.restoreAt = None
         self['cover'].hide()
+        self.stopLava()
         self.showBar(None)
         self['status'].setText('')
         self.showText()
@@ -377,7 +402,7 @@ class AirE2Screen(Screen):
                 self.restoreAt = time.time() + 3
         if code == 'mdst':
             self.pending = {}
-        elif code in self.info or code == 'astm':
+        elif code in self.info or code in ('astm', 'caps'):
             self.pending[code] = data
         elif code == 'mden':
             self.newText()
@@ -399,8 +424,10 @@ class AirE2Screen(Screen):
         elif code in ('pbeg', 'prsm', 'pres'):
             self.play.play()
         elif code == 'clip':
-            self.phone = dict(self.phone, clip=data.decode('ascii', 'replace'), port=None)
-            log.write('Połączenie z ' + show(self.phone['clip']))
+            address = show(data.decode('ascii', 'replace'))
+            if address != self.phone.get('clip'):
+                log.write('Połączenie z ' + address)
+            self.phone = dict(self.phone, clip=address, addresses=None)
         elif code in ('daid', 'acre'):
             self.phone[code] = data.decode('ascii', 'replace').strip()
         elif code in ('snua', 'sdsc', 'odsc', 'stal'):
@@ -410,6 +437,7 @@ class AirE2Screen(Screen):
     def newText(self):
         new, self.pending = self.pending, {}
         length = new.pop('astm', None)
+        state = new.pop('caps', b'')
         new = dict((k, u' '.join(v.decode('utf-8', 'replace').split())) for k, v in new.items())
         if 'minm' in new:
             # pełny opis utworu: czego w nim nie ma, tego nie zostawiamy po poprzednim
@@ -421,23 +449,29 @@ class AirE2Screen(Screen):
         if track != self.track:
             self.track = track
             log.write('Utwór: %s' % show(u' | '.join(track)))
+            was = self.play.live
             self.play.track(length)
-            if self.play.live:
+            if self.play.live and not was:
                 log.write('Na żywo: ' + self.play.reason)
+        if state in (b'\x01', b'\x02'):
+            self.play.state(state == b'\x01')
 
     def newCover(self, data):
         # okładka zostaje na ekranie, dopóki nie przyjdzie następna: pusta ramka wygląda gorzej
         if not data:
             log.write('Okładka: telefon przysłał pustą, zostaje poprzednia')
-        elif len(data) > MAX_COVER:
+            return
+        if len(data) > MAX_COVER:
             log.write('Okładka: za duża (%d KB), zostaje poprzednia' % (len(data) // 1024))
-        elif data == self.coverData:
+            return
+        picture, whole = trim_jpeg(data)
+        if picture == self.coverData:
             log.write('Okładka: ta sama co poprzednio')
-        else:
-            log.write('Okładka: %s, %d KB' % (picture_kind(data), len(data) // 1024 + 1))
-            self.coverData = data
-            self.coverTries = 0
-            self.drawCover()
+            return
+        log.write('Okładka: %s, %d KB%s' % (picture_kind(picture), len(picture) // 1024 + 1, '' if whole else ', plik jest ucięty'))
+        self.coverData = picture
+        self.coverTries = 0
+        self.drawCover()
 
     def watchCover(self):
         now = time.time()
@@ -452,7 +486,7 @@ class AirE2Screen(Screen):
             if now - self.decodeStart > DECODE_TIMEOUT:
                 self.newLoader()
                 self.coverFailed('E2 nie odpowiada przy wczytywaniu')
-        elif self.coverData and self.coverData is not self.shownData and self.coverRetry and now >= self.coverRetry:
+        elif self.parts is None and self.coverData and self.coverData is not self.shownData and self.coverRetry and now >= self.coverRetry:
             # okładka jest, a nie ma jej na ekranie
             self.drawCover()
 
@@ -478,21 +512,21 @@ class AirE2Screen(Screen):
     def drawCover(self):
         if not self.coverData:
             return
-        if self.decoding or self.renderProc is not None:
+        if self.decoding or self.renderProc is not None or self.parts is not None:
             self.again = True
             return
         self.coverTries += 1
         self.coverRetry = None
         self.drawing = self.coverData
-        size = s(340)
-        top = max((sy(490) - size) * 70 // 150, 0)
+        size, top, _ = cover_box()
+        self.mode = self.ambient()
         try:
             with open(COVER, 'wb') as f:
                 f.write(self.coverData)
             # liczone w tle, żeby ekran się nie przycinał
             self.renderStart = time.time()
             self.renderProc = subprocess.Popen([system.bindir() + '/render', COVER, OUT,
-                str(sx(800)), str(sy(490)), str(size), str(top), '1' if self.conf['ambi'] else '0'])
+                str(sx(800)), str(sy(490)), str(size), str(top), {'lava': '2', 'static': '1', 'off': '0'}[self.mode]])
         except (IOError, OSError):
             self.renderProc = None
             log.error()
@@ -506,6 +540,8 @@ class AirE2Screen(Screen):
             self.drawCover()
         elif code != 0:
             self.coverFailed('obrazu nie da się narysować, kod %s' % code)
+        elif self.mode == 'lava':
+            self.startLavaCover()
         else:
             self.decoding = True
             self.decodeStart = time.time()
@@ -533,11 +569,90 @@ class AirE2Screen(Screen):
         if pic:
             self['cover'].instance.setPixmap(pic)
             self['cover'].show()
-            if self.shownData is not self.drawing:
-                log.write('Okładka: na ekranie po %.1f s' % (time.time() - self.renderStart))
-            self.shownData = self.drawing
+            self.stopLava()
+            self.coverShown()
         else:
             self.coverFailed('E2 nie wczytało obrazu')
+
+    def coverShown(self):
+        if self.shownData is not self.drawing:
+            log.write('Okładka: na ekranie po %.1f s' % (time.time() - self.renderStart))
+        self.shownData = self.drawing
+
+    def ambient(self):
+        mode = self.conf['ambient']
+        return 'static' if mode == 'lava' and self.lavaBroken else mode
+
+    def startLavaCover(self):
+        try:
+            parts = [LoadPixmap('%s-%s.png' % (OUT, n), cached=False) for n in PARTS]
+            if not all(parts):
+                raise RuntimeError('E2 nie wczytało okładki')
+            if self.lava is None:
+                side, top, _ = cover_box()
+                self.lava = Lava((sx(800), sy(490)), side, top, system.RUN)
+            self.parts = (self.lava.set_cover(OUT + '.colors'), parts)
+            self.lava.ask()
+            self.lavaTimer.start(PERIODS[self.lava.period])
+        except Exception as e:
+            self.lavaFailed(e)
+
+    def flow(self):
+        # jedna klatka tła; okładka zmienia się razem z pierwszą klatką w jej kolorach
+        if self.lava is None:
+            return
+        if not getattr(self, 'execing', True) and self.parts is None:
+            self.lava.reset_pace()
+            return      # pod menu tło stoi
+        try:
+            got = self.lava.poll()
+            if got:
+                picture, number = got
+                self['ambient'].instance.setPixmap(picture)
+                if self.parts is not None and number == self.parts[0]:
+                    for n, part in zip(PARTS, self.parts[1]):
+                        self['cover' + n].instance.setPixmap(part)
+                    self.parts = None
+                    for n in LAVA_WIDGETS:
+                        self[n].show()
+                    self['cover'].hide()
+                    self.coverShown()
+                    if self.again:
+                        self.again = False
+                        self.coverTries = 0
+                        self.drawCover()
+            self.lava.ask()
+            period = self.lava.period
+            text = self.lava.pace()
+            if text and (self.lava.period != period or not self.lavaLogged or self.conf['debug']):
+                self.lavaLogged = True
+                log.write('Lawa: ' + text)
+            if self.lava.period != period:
+                self.lavaTimer.start(PERIODS[self.lava.period])
+        except Exception as e:
+            self.lavaFailed(e)
+
+    def lavaFailed(self, e):
+        log.write('Lawa: %s. Zostaje zwykły ambilight do zamknięcia wtyczki.' % e)
+        self.lavaBroken = True
+        # ostatnia klatka zostaje na ekranie, dopóki nie zastąpi jej zwykły ambilight
+        self.endLava()
+        self.again = False
+        self.coverTries = 0
+        self.drawCover()
+
+    def endLava(self):
+        self.lavaTimer.stop()
+        self.parts = None
+        if self.lava is not None:
+            self.lava.stop()
+            self.lava = None
+
+    def stopLava(self):
+        self.endLava()
+        self.lavaLogged = False
+        for n in LAVA_WIDGETS:
+            self[n].hide()
 
     def remote(self, command):
         if self.updating or self.remoteJob is not None:
@@ -554,11 +669,11 @@ class AirE2Screen(Screen):
     def menu(self):
         if self.updating:
             return
-        ambi = 'Ambilight: włączony (wyłącz)' if self.conf['ambi'] else 'Ambilight: wyłączony (włącz)'
+        ambient = 'Ambilight: ' + AMBIENT_NAMES[self.conf['ambient']]
         password = 'Hasło: ustawione (zmień)' if self.conf['password'] else 'Hasło: brak (ustaw)'
         auto = 'Szukaj nowej wersji przy starcie: ' + ('tak (wyłącz)' if self.conf['updates'] else 'nie (włącz)')
         self.session.openWithCallback(self.menuDone, ChoiceBox, title='Ustawienia AirE2 ' + VERSION,
-            list=[('Zmień nazwę odbiornika', 'name'), (ambi, 'ambi'), ('Wyjście dźwięku', 'audio'),
+            list=[('Zmień nazwę odbiornika', 'name'), (ambient, 'ambient'), ('Wyjście dźwięku', 'audio'),
                   (password, 'password'), ('Sprawdź aktualizację', 'check'), (auto, 'updates'),
                   ('Zapisz log do pliku', 'savelog'),
                   ('Dokładny log: ' + ('tak (wyłącz)' if self.conf['debug'] else 'nie (włącz)'), 'debug')])
@@ -566,11 +681,10 @@ class AirE2Screen(Screen):
     def menuDone(self, choice):
         if not choice:
             return
-        if choice[1] == 'ambi':
-            self.conf['ambi'] = not self.conf['ambi']
-            self.save()
-            self.coverTries = 0
-            self.drawCover()
+        if choice[1] == 'ambient':
+            self.session.openWithCallback(self.ambientDone, ChoiceBox, title='Ambilight',
+                list=[('Lawa: kolory powoli płyną wokół okładki', 'lava'), ('Zwykły: nieruchoma poświata', 'static'),
+                      ('Wyłączony', 'off')])
         elif choice[1] == 'audio':
             self.session.openWithCallback(self.audioDone, ChoiceBox, title='Wyjście dźwięku',
                 list=[(card, card) for card in system.audio_cards()])
@@ -615,6 +729,14 @@ class AirE2Screen(Screen):
         if password:
             log.secrets.append(password)
         self.restart()
+
+    def ambientDone(self, choice):
+        if choice:
+            self.conf['ambient'] = settings.to_text(choice[1])
+            self.lavaBroken = False
+            self.save()
+            self.coverTries = 0
+            self.drawCover()
 
     def audioDone(self, choice):
         if choice:
@@ -701,6 +823,7 @@ class AirE2Screen(Screen):
     def stop(self):
         self.timer.stop()
         self.slider.stop()
+        self.endLava()
         self.loader.PictureData.get().remove(self.coverReady)
         self.stopReceiver()
         self.stopRender()

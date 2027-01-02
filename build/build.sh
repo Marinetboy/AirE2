@@ -108,7 +108,12 @@ OUT=$ROOT/plugin/AirE2/bin/$ARCH
 mkdir -p "$OUT"
 cp shairport-sync "$OUT/"
 cp -L "$P/lib/libconfig.so.11" "$OUT/"
+# animacja tła na ARM liczy się po cztery wartości naraz (NEON); render.c sprawdza, czy procesor to ma
+NEON=
+[ "$ARCH" = arm ] && NEON=-mcpu=generic+v7a+neon
 # shellcheck disable=SC2086
-"$CC" $HARD $LINK "$ROOT/build/render.c" "$SSP" -o "$OUT/render" -lm
+"$CC" $HARD -O3 -ffast-math $NEON -c "$ROOT/build/lava.c" -o "$W/$ARCH/lava.o"
+# shellcheck disable=SC2086
+"$CC" $HARD $LINK "$ROOT/build/render.c" "$W/$ARCH/lava.o" "$SSP" -o "$OUT/render" -lm
 chmod 755 "$OUT/shairport-sync" "$OUT/render"
 echo "gotowe: $OUT"

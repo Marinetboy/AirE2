@@ -1,4 +1,5 @@
-# AirE2
+![AirE2: muzyka z iPhone'a na dekoderze Enigma2](docs/baner.png)
+
 ![Ekran odtwarzacza](docs/ekran-1.png)
 
 ![Ekran z inną okładką](docs/ekran-2.png)
@@ -34,7 +35,9 @@ opkg install /tmp/enigma2-plugin-extensions-aire2.ipk
 
 Przy radiu i transmisjach zamiast suwaka jest napis **NA ŻYWO**.
 
-Pod przyciskiem **MENU** jest zmiana nazwy odbiornika, ambilight wokół okładki, wybór wyjścia dźwięku, hasło i aktualizacje. Bez hasła puścić muzykę może każdy w Twojej sieci.
+Pod przyciskiem **MENU** jest zmiana nazwy odbiornika, ambilight, wybór wyjścia dźwięku, hasło, aktualizacje i zapis logu. Bez hasła puścić muzykę może każdy w Twojej sieci.
+
+Ambilight ma trzy ustawienia: **lawa** (kolory okładki powoli płyną wokół niej), **zwykły** (nieruchoma poświata) i **wyłączony**. Gdy dekoder nie nadąża z lawą, wtyczka sama przechodzi na zwykły.
 
 ## Aktualizacje
 
@@ -76,7 +79,7 @@ Potrzebne są też `autoconf automake libtool autopoint flex bison pkg-config gi
 
 1. Zmień numer w `plugin/AirE2/version.py`.
 2. Uruchom `sh build/ipk.sh`.
-3. Utwórz na GitHubie wydanie z tagiem takim jak numer (np. `v1.2.0`) i dołącz plik `dist/enigma2-plugin-extensions-aire2.ipk` bez zmiany nazwy.
+3. Utwórz na GitHubie wydanie z tagiem takim jak numer (np. `v1.3.0`) i dołącz plik `dist/enigma2-plugin-extensions-aire2.ipk` bez zmiany nazwy.
 
 Wtyczka pomija szkice i wydania oznaczone jako pre-release.
 

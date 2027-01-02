@@ -4,7 +4,8 @@ import json
 import os
 
 CONF = '/etc/enigma2/aire2.json'
-DEFAULTS = {'name': u'Dekoder', 'ambi': True, 'device': None, 'password': u'',
+AMBIENT = ('lava', 'static', 'off')
+DEFAULTS = {'name': u'Dekoder', 'ambient': u'lava', 'device': None, 'password': u'',
             'updates': True, 'skip': u'', 'debug': False}
 # nazwa w sieci ma najwyżej 63 bajty, z czego 13 zajmuje identyfikator odbiornika
 MAX_NAME = 50
@@ -36,12 +37,16 @@ def load_conf():
         return conf
     if not isinstance(saved, dict):
         return conf
-    for key in ('ambi', 'updates', 'debug'):
+    for key in ('updates', 'debug'):
         if isinstance(saved.get(key), bool):
             conf[key] = saved[key]
     for key in ('device', 'skip'):
         if isinstance(saved.get(key), TEXT) and saved[key]:
             conf[key] = saved[key]
+    if saved.get('ambient') in AMBIENT:
+        conf['ambient'] = saved['ambient']
+    elif saved.get('ambi') is False:    # ustawienie z wersji 1.2 i starszych
+        conf['ambient'] = u'off'
     if isinstance(saved.get('name'), TEXT):
         conf['name'] = clean_name(saved['name']) or conf['name']
     if isinstance(saved.get('password'), TEXT) and valid_password(saved['password']):
